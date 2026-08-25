@@ -88,6 +88,23 @@ agree() {
   esac
 }
 
+# Повтор команды при разовых сетевых сбоях: retry <число_попыток> <команда...>
+retry() {
+  local tries="$1"; shift
+  local i=1
+  while :; do
+    if "$@"; then
+      return 0
+    fi
+    if [ "$i" -ge "$tries" ]; then
+      return 1
+    fi
+    echo "  ...попытка $i/$tries не удалась, повторяю через 2 сек..." >&2
+    i=$((i + 1))
+    sleep 2
+  done
+}
+
 echo "=== 1. Обновление пакетов и установка Zsh, Git, Curl, Unzip ==="
 $SUDO apt update || die "'apt update' завершился с ошибкой — проверьте сеть и репозитории."
 if ! $SUDO apt install -y zsh git curl unzip; then
@@ -111,21 +128,25 @@ echo "=== 4. Установка Oh My Zsh (тихий режим) ==="
 # Важно: в окружении zsh уже может быть экспортирована переменная ZSH,
 # указывающая на чужую папку — принудительно задаём целевую директорию.
 export ZSH="$HOME/.oh-my-zsh"
-OMZ_INSTALLER="$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)" \
-  || die "Не удалось скачать установщик Oh My Zsh (проверьте доступ к raw.githubusercontent.com)."
-set +e
-RUNZSH=no KEEP_ZSHRC=no sh -c "$OMZ_INSTALLER" "" --unattended
-OMZ_STATUS=$?
-set -e
-if [ "$OMZ_STATUS" -ne 0 ] || [ ! -d "$HOME/.oh-my-zsh" ]; then
-  die "Oh My Zsh не установился (код $OMZ_STATUS). Без него настройка Zsh невозможна."
+OMZ_OK=0
+for OMZ_ATTEMPT in 1 2; do
+  OMZ_INSTALLER="$(curl -fsSL --retry 2 https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)" \
+    || { echo "  Не удалось скачать установщик Oh My Zsh (попытка $OMZ_ATTEMPT/2)." >&2; continue; }
+  if RUNZSH=no KEEP_ZSHRC=no sh -c "$OMZ_INSTALLER" "" --unattended && [ -d "$HOME/.oh-my-zsh" ]; then
+    OMZ_OK=1
+    break
+  fi
+  echo "  Установка Oh My Zsh не удалась (попытка $OMZ_ATTEMPT/2), пробую ещё раз..." >&2
+done
+if [ "$OMZ_OK" -ne 1 ]; then
+  die "Oh My Zsh так и не установился после 2 попыток. Без него настройка Zsh невозможна."
 fi
 
 ZSH_CUSTOM="$HOME/.oh-my-zsh/custom"
 
 echo "=== 5. Скачивание темы Powerlevel10k ==="
 P10K_OK=0
-if git clone --depth=1 https://github.com/romkatv/powerlevel10k.git "$ZSH_CUSTOM/themes/powerlevel10k"; then
+if retry 3 git clone --depth=1 https://github.com/romkatv/powerlevel10k.git "$ZSH_CUSTOM/themes/powerlevel10k"; then
   P10K_OK=1
 else
   warn "Тема Powerlevel10k не скачалась — zsh будет использовать стандартную тему omz."
@@ -135,7 +156,7 @@ echo "=== 6. Скачивание плагинов автодополнения 
 PLUGIN_LINES=""
 install_plugin() {
   # $1 — имя плагина, $2 — URL. Успешно скачанный плагин попадёт в .zshrc.
-  if git clone --depth=1 "$2" "$ZSH_CUSTOM/plugins/$1"; then
+  if retry 3 git clone --depth=1 "$2" "$ZSH_CUSTOM/plugins/$1"; then
     PLUGIN_LINES+="    $1"$'\n'
   else
     warn "Плагин '$1' не скачался — он не будет добавлен в .zshrc."
@@ -242,7 +263,7 @@ elif ! agree "Установить файловый менеджер yazi (би�
 else
   Y_TMP="$(mktemp -d)"
   Y_URL="https://github.com/sxyazi/yazi/releases/latest/download/yazi-x86_64-unknown-linux-gnu.zip"
-  if curl -fSL --retry 2 -o "$Y_TMP/yazi.zip" "$Y_URL" \
+  if curl -fSL --retry 3 --retry-delay 2 -o "$Y_TMP/yazi.zip" "$Y_URL" \
      && unzip -oq "$Y_TMP/yazi.zip" -d "$Y_TMP" \
      && [ -x "$Y_TMP/yazi-x86_64-unknown-linux-gnu/yazi" ]
   then
