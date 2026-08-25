@@ -258,7 +258,7 @@ YAZI_OK=0
 ARCH="$(uname -m)"
 if [ "$ARCH" != "x86_64" ]; then
   warn "Yazi пропущен: архитектура $ARCH не поддерживается автоматической установкой (нужен x86_64)."
-elif ! agree "Установить файловый менеджер yazi (бинарник с GitHub)?"; then
+elif ! agree "Установить файловый менеджер yazi"; then
   echo "Пропускаем установку yazi."
 else
   Y_TMP="$(mktemp -d)"
