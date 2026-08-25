@@ -30,9 +30,6 @@
 bash -c "$(curl -sSL https://raw.githubusercontent.com/StepanDevOps/The-Best-Terminal/main/install_zsh.sh)"
 ```
 
-> Скрипт интерактивный: классический `curl ... | bash` сломает вопросы,
-> поэтому используется `bash -c "$(...)"`.
-
 > **Важно:** Для корректного отображения иконок темы установите шрифт **[MesloLGS NF](https://github.com/romkatv/powerlevel10k/blob/master/font.md)** в настройках вашего терминала.
 
 ## После установки
