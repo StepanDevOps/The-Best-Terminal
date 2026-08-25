@@ -23,6 +23,9 @@ NONINTERACTIVE="${NONINTERACTIVE:-0}"
 # Принудительный выбор режима перезаписи ~/.zshrc (для CI/тестов):
 #   auto (по умолчанию) — спросить пользователя; 1 — перезаписать; 0 — сохранить
 ZSHRC_OVERWRITE="${ZSHRC_OVERWRITE:-auto}"
+# Принудительное решение по Neovim (для CI/тестов):
+#   auto (по умолчанию) — спросить пользователя; 1 — установить; 0 — пропустить
+NVIM_INSTALL="${NVIM_INSTALL:-auto}"
 
 # ------------------- Обработка ошибок -------------------
 
@@ -259,8 +262,10 @@ else
 fi
 
 echo "=== 7. Предупреждение о шрифтах в приветствии (MOTD) ==="
-if grep -q "MesloLGS NF" /etc/motd 2>/dev/null; then
-  echo "MOTD уже содержит предупреждение о шрифтах — пропускаем."
+# Актуальным считаем MOTD, где есть и предупреждение о шрифтах, и строка про nvim:
+# при выходе новых шагов установки старые записи корректно обновятся один раз.
+if grep -q "MesloLGS NF" /etc/motd 2>/dev/null && grep -q "открыть редактор Neovim" /etc/motd 2>/dev/null; then
+  echo "MOTD уже содержит предупреждение о шрифтах и строку nvim — пропускаем."
 else
   $SUDO tee /etc/motd > /dev/null << 'EOF' || warn "Не удалось записать /etc/motd (нет прав?)."
 
@@ -275,6 +280,7 @@ else
  ГАЙД ПО КОМАНДАМ:
     zsh - войти в новый красивый терминал.
     p10k configure - конфигурация визуального отображения темы.
+    nvim - открыть редактор Neovim (IDE).
     y (yazi) - файловый менеджер (если установлен).
 =================================================================
 
@@ -437,6 +443,105 @@ EOF
   fi
 fi
 
+echo "=== 11. Установка Neovim + AstroNvim ==="
+NVIM_OK=0
+DO_NVIM=0
+if [ "$NVIM_INSTALL" = "1" ]; then
+  DO_NVIM=1
+elif [ "$NVIM_INSTALL" = "0" ]; then
+  echo "Пропускаем установку Neovim (задано переменной NVIM_INSTALL=0)."
+elif agree "Хотите установить neovim + AstroNVim?"; then
+  DO_NVIM=1
+else
+  echo "Пропускаем установку Neovim."
+fi
+
+if [ "$DO_NVIM" = "1" ]; then
+  # 11.1 Рекомендуемые зависимости: поиск в telescope, компиляция парсеров treesitter.
+  if ! $SUDO apt install -y ripgrep build-essential; then
+    warn "Не удалось установить зависимости Neovim (ripgrep/build-essential) — редактор установится, но часть функций может не работать."
+  fi
+
+  # 11.2 Старый nvim из apt мог остаться от предыдущих попыток — убираем тихо:
+  # пакеты могли никогда и не быть установлены, статус не важен.
+  set +e
+  $SUDO apt remove -y nvim neovim > /dev/null 2>&1
+  set -e
+
+  # 11.3 Свежий релиз Neovim с GitHub в /opt. Повторный запуск обновляет
+  # существующую установку поверх.
+  N_TMP="$(mktemp -d)"
+  N_URL="https://github.com/neovim/neovim/releases/latest/download/nvim-linux-x86_64.tar.gz"
+  if [ "$(uname -m)" != "x86_64" ]; then
+    warn "Neovim пропущен: архитектура $(uname -m) не поддерживается автоматической установкой (нужен x86_64)."
+  elif curl -fSL --retry 3 --retry-delay 2 -o "$N_TMP/nvim.tar.gz" "$N_URL" && [ -s "$N_TMP/nvim.tar.gz" ]; then
+    if $SUDO rm -rf /opt/nvim-linux-x86_64 \
+       && $SUDO tar -C /opt -xzf "$N_TMP/nvim.tar.gz" \
+       && [ -x /opt/nvim-linux-x86_64/bin/nvim ]
+    then
+      NVIM_OK=1
+      echo "Neovim установлен/обновлён: /opt/nvim-linux-x86_64 ($(/opt/nvim-linux-x86_64/bin/nvim --version | head -n 1))."
+    else
+      warn "Не удалось распаковать Neovim в /opt — редактор не установлен."
+    fi
+  else
+    warn "Не удалось скачать тарбол Neovim с GitHub."
+  fi
+  rm -rf "$N_TMP"
+
+  if [ "$NVIM_OK" != "1" ]; then
+    echo "AstroNvim пропущен: нет рабочего Neovim."
+  else
+    # 11.4 Бэкапы конфигурации и данных nvim — непосредственно перед заменой.
+    backup_dir_if_exists() {
+      local d="$1" ts
+      if [ -d "$d" ]; then
+        ts="$(date +%Y%m%d-%H%M%S)"
+        mv "$d" "$d.bak.$ts" || { warn "Не удалось забэкапить $d."; return 1; }
+      fi
+    }
+
+    # 11.5 Шаблон AstroNvim.
+    if [ -d "$HOME/.config/nvim" ]; then
+      if agree_no "Найден существующий ~/.config/nvim. Заменить его на чистый шаблон AstroNvim?"; then
+        if backup_dir_if_exists "$HOME/.config/nvim" \
+           && backup_dir_if_exists "$HOME/.local/share/nvim" \
+           && backup_dir_if_exists "$HOME/.local/state/nvim" \
+           && backup_dir_if_exists "$HOME/.cache/nvim"
+        then
+          if retry 3 git clone --depth=1 https://github.com/AstroNvim/template "$HOME/.config/nvim"; then
+            rm -rf "$HOME/.config/nvim/.git"
+            echo "Шаблон AstroNvim склонирован в ~/.config/nvim (плагины доустановятся при первом запуске nvim)."
+          else
+            warn "Не удалось клонировать шаблон AstroNvim — IDE-конфигурация не развёрнута (nvim при этом установлен)."
+          fi
+        fi
+      else
+        echo "$HOME/.config/nvim оставляем как есть."
+      fi
+    elif retry 3 git clone --depth=1 https://github.com/AstroNvim/template "$HOME/.config/nvim"; then
+      rm -rf "$HOME/.config/nvim/.git"
+      echo "Шаблон AstroNvim склонирован в ~/.config/nvim (плагины доустановятся при первом запуске nvim)."
+    else
+      warn "Не удалось клонировать шаблон AstroNvim — IDE-конфигурация не развёрнута (nvim при этом установлен)."
+    fi
+  fi
+fi
+
+# Строка PATH для nvim нужна независимо от ответа на вопрос выше,
+# если рабочий nvim уже лежит в /opt (например, с прошлого запуска скрипта).
+# shellcheck disable=SC2016
+if [ "$NVIM_OK" = "1" ] || [ -x /opt/nvim-linux-x86_64/bin/nvim ]; then
+  if ! grep -qF 'export PATH="$PATH:/opt/nvim-linux-x86_64/bin"' "$ZSHRC"; then
+    cat << 'EOF' >> "$ZSHRC"
+
+# Редактор Neovim (установлен в /opt)
+export PATH="$PATH:/opt/nvim-linux-x86_64/bin"
+EOF
+    echo "Добавлена строка PATH (/opt/nvim-linux-x86_64/bin) в $HOME/.zshrc."
+  fi
+fi
+
 # ------------------- Итоговый отчёт -------------------
 
 echo ""
@@ -451,6 +556,9 @@ if [ -n "$PLUGIN_LINES" ]; then
 fi
 if [ -x "$HOME/.local/bin/yazi" ]; then
   echo "   - Yazi: ~/.local/bin (команда y)"
+fi
+if [ -x /opt/nvim-linux-x86_64/bin/nvim ]; then
+  echo "   - Neovim: /opt/nvim-linux-x86_64 (команда nvim, IDE на AstroNvim)"
 fi
 echo ""
 echo " Дальнейшие шаги:"
