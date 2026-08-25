@@ -1,8 +1,16 @@
 #!/bin/bash
 
 # =================================================================
-#  The-Best-Terminal — настройка терминала Zsh + Oh My Zsh + p10k
+#  The-Best-Terminal — настройка терминала Zsh + Oh My Zsh (+ p10k)
 #  Опционально (интерактивные вопросы): nano, yazi.
+#
+#  Скрипт ИДЕМПОТЕНТЕН: его можно безопасно запускать повторно
+#  на системе, где уже работала предыдущая версия.
+#    - существующие Oh My Zsh/zsh не переустанавливаются;
+#    - перезапись ~/.zshrc — только с явного согласия (Enter = Нет);
+#    - строки в .zshrc/.nanorc/MOTD не дублируются;
+#    - плагины/тема не перекачиваются, если каталоги уже есть.
+#
 #  Работает и от root, и от обычного пользователя.
 #  Критические ошибки прерывают установку, некритичные собираются
 #  и выводятся списком в конце работы скрипта.
@@ -10,8 +18,11 @@
 
 set -e
 
-# Режим без вопросов (CI/тесты): все вопросы принимают ответ по умолчанию (Да)
+# Режим без вопросов (CI/тесты): все вопросы принимают ответ по умолчанию
 NONINTERACTIVE="${NONINTERACTIVE:-0}"
+# Принудительный выбор режима перезаписи ~/.zshrc (для CI/тестов):
+#   auto (по умолчанию) — спросить пользователя; 1 — перезаписать; 0 — сохранить
+ZSHRC_OVERWRITE="${ZSHRC_OVERWRITE:-auto}"
 
 # ------------------- Обработка ошибок -------------------
 
@@ -88,6 +99,20 @@ agree() {
   esac
 }
 
+# Вопрос с ответом по умолчанию "Нет": Enter => Нет, y/д => Да.
+agree_no() {
+  if [ "$NONINTERACTIVE" = "1" ]; then
+    echo "  (неинтерактивный режим: \"$1\" -> нет)"
+    return 1
+  fi
+  local reply
+  read -rp "$1 [y/N]: " reply
+  case "$reply" in
+    y|Y|д|Д|yes|YES|Yes|да|Да|ДА) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 # Повтор команды при разовых сетевых сбоях: retry <число_попыток> <команда...>
 retry() {
   local tries="$1"; shift
@@ -105,6 +130,13 @@ retry() {
   done
 }
 
+# Резервная копия файла с меткой времени: backup_file <файл>
+backup_file() {
+  local ts
+  ts="$(date +%Y%m%d-%H%M%S)"
+  cp "$1" "$1.bak.$ts" || warn "Не удалось создать бэкап $1 — файл будет изменён без копии."
+}
+
 echo "=== 1. Обновление пакетов и установка Zsh, Git, Curl, Unzip ==="
 $SUDO apt update || die "'apt update' завершился с ошибкой — проверьте сеть и репозитории."
 if ! $SUDO apt install -y zsh git curl unzip; then
@@ -112,115 +144,125 @@ if ! $SUDO apt install -y zsh git curl unzip; then
 fi
 command -v zsh > /dev/null || die "zsh не появился в системе после установки."
 
-echo "=== 2. Резервная копия текущего ~/.zshrc ==="
-if [ -f "$HOME/.zshrc" ]; then
-  TS="$(date +%Y%m%d-%H%M%S)"
-  cp "$HOME/.zshrc" "$HOME/.zshrc.bak.$TS" || warn "Не удалось создать бэкап ~/.zshrc — файл будет перезаписан без копии."
+echo "=== 2. Проверка существующей установки ==="
+OMZ_PRESENT=0
+if [ -d "$HOME/.oh-my-zsh" ]; then
+  OMZ_PRESENT=1
+fi
+REGEN=1       # полная генерация ~/.zshrc или точечные дополнения
+THEME_WANT=1  # делать ли Powerlevel10k темой по умолчанию
+if [ "$OMZ_PRESENT" = "1" ]; then
+  echo "Обнаружена существующая установка Oh My Zsh — переустанавливать её не будем."
+  if [ ! -f "$HOME/.zshrc" ]; then
+    echo "$HOME/.zshrc отсутствует — конфигурация будет создана заново."
+  elif [ "$ZSHRC_OVERWRITE" = "1" ]; then
+    echo "$HOME/.zshrc будет перезаписан (задано переменной ZSHRC_OVERWRITE=1)."
+  elif [ "$ZSHRC_OVERWRITE" = "0" ]; then
+    REGEN=0
+    echo "$HOME/.zshrc сохраняем (задано переменной ZSHRC_OVERWRITE=0)."
+  else
+    if agree_no "Найден существующий ~/.zshrc. Перезаписать его сгенерированной конфигурацией?"; then
+      if agree "Сделать Powerlevel10k темой по умолчанию в новой конфигурации?"; then
+        THEME_WANT=1
+      else
+        THEME_WANT=0
+      fi
+    else
+      REGEN=0
+      echo "Хорошо: ~/.zshrc не трогаем, при необходимости добавим только недостающие строки."
+    fi
+  fi
 else
-  echo "$HOME/.zshrc не найден — копия не требуется."
+  echo "Существующая установка не найдена — будет выполнена чистая настройка."
 fi
 
-echo "=== 3. Очистка старых конфигураций Oh My Zsh ==="
-rm -rf "$HOME/.oh-my-zsh"
-rm -f "$HOME/.zshrc"
-
-echo "=== 4. Установка Oh My Zsh (тихий режим) ==="
+echo "=== 3. Установка Oh My Zsh (тихий режим) ==="
 # Важно: в окружении zsh уже может быть экспортирована переменная ZSH,
 # указывающая на чужую папку — принудительно задаём целевую директорию.
 export ZSH="$HOME/.oh-my-zsh"
-OMZ_OK=0
-for OMZ_ATTEMPT in 1 2; do
-  OMZ_INSTALLER="$(curl -fsSL --retry 2 https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)" \
-    || { echo "  Не удалось скачать установщик Oh My Zsh (попытка $OMZ_ATTEMPT/2)." >&2; continue; }
-  if RUNZSH=no KEEP_ZSHRC=no sh -c "$OMZ_INSTALLER" "" --unattended && [ -d "$HOME/.oh-my-zsh" ]; then
-    OMZ_OK=1
-    break
+if [ "$OMZ_PRESENT" = "1" ]; then
+  echo "Используем существующую установку: $ZSH"
+else
+  OMZ_OK=0
+  for OMZ_ATTEMPT in 1 2; do
+    OMZ_INSTALLER="$(curl -fsSL --retry 2 https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)" \
+      || { echo "  Не удалось скачать установщик Oh My Zsh (попытка $OMZ_ATTEMPT/2)." >&2; continue; }
+    # KEEP_ZSHRC=yes: не даём установщику создавать свой шаблонный .zshrc —
+    # конфигурацией управляем только мы (генерация или точечные дополнения).
+    if RUNZSH=no KEEP_ZSHRC=yes sh -c "$OMZ_INSTALLER" "" --unattended && [ -d "$HOME/.oh-my-zsh" ]; then
+      OMZ_OK=1
+      break
+    fi
+    echo "  Установка Oh My Zsh не удалась (попытка $OMZ_ATTEMPT/2), пробую ещё раз..." >&2
+  done
+  if [ "$OMZ_OK" -ne 1 ]; then
+    die "Oh My Zsh так и не установился после 2 попыток. Без него настройка Zsh невозможна."
   fi
-  echo "  Установка Oh My Zsh не удалась (попытка $OMZ_ATTEMPT/2), пробую ещё раз..." >&2
-done
-if [ "$OMZ_OK" -ne 1 ]; then
-  die "Oh My Zsh так и не установился после 2 попыток. Без него настройка Zsh невозможна."
+  # Установщик omz при чистой установке всегда создаёт свой шаблонный ~/.zshrc.
+  # Наша конфигурация генерируется позже (шаг 10), поэтому шаблон не нужен —
+  # удаляем только его (по характерной первой строке), чужие файлы не трогаем.
+  if grep -q 'If you come from bash' "$HOME/.zshrc" 2>/dev/null; then
+    rm -f "$HOME/.zshrc"
+  fi
 fi
-
 ZSH_CUSTOM="$HOME/.oh-my-zsh/custom"
 
-echo "=== 5. Скачивание темы Powerlevel10k ==="
+echo "=== 4. Тема Powerlevel10k ==="
+P10K_DIR="$ZSH_CUSTOM/themes/powerlevel10k"
 P10K_OK=0
-if retry 3 git clone --depth=1 https://github.com/romkatv/powerlevel10k.git "$ZSH_CUSTOM/themes/powerlevel10k"; then
+if [ "$THEME_WANT" != "1" ]; then
+  echo "Тема Powerlevel10k не запрошена — пропускаем."
+elif [ -d "$P10K_DIR" ]; then
+  P10K_OK=1
+  echo "Тема уже установлена — не перекачиваем."
+elif retry 3 git clone --depth=1 https://github.com/romkatv/powerlevel10k.git "$P10K_DIR"; then
   P10K_OK=1
 else
   warn "Тема Powerlevel10k не скачалась — zsh будет использовать стандартную тему omz."
 fi
 
-echo "=== 6. Скачивание плагинов автодополнения и подсветки ==="
+echo "=== 5. Плагины автодополнения и подсветки ==="
 PLUGIN_LINES=""
 install_plugin() {
-  # $1 — имя плагина, $2 — URL. Успешно скачанный плагин попадёт в .zshrc.
-  if retry 3 git clone --depth=1 "$2" "$ZSH_CUSTOM/plugins/$1"; then
-    PLUGIN_LINES+="    $1"$'\n'
+  # $1 — имя плагина, $2 — URL. Уже скачанный плагин подключаем без перекачивания,
+  # успешно скачанный попадёт в .zshrc.
+  local dir="$ZSH_CUSTOM/plugins/$1"
+  if [ -d "$dir" ]; then
+    echo "Плагин '$1' уже установлен — не перекачиваем."
+  elif retry 3 git clone --depth=1 "$2" "$dir"; then
+    :
   else
     warn "Плагин '$1' не скачался — он не будет добавлен в .zshrc."
+    return 0
   fi
+  PLUGIN_LINES+="    $1"$'\n'
 }
 install_plugin zsh-autosuggestions https://github.com/zsh-users/zsh-autosuggestions
 install_plugin zsh-syntax-highlighting https://github.com/zsh-users/zsh-syntax-highlighting.git
 
-echo "=== 7. Генерация правильного файла .zshrc ==="
-ZSHRC="$HOME/.zshrc"
-# Кавычки вокруг 'EOF' важны: Bash не должен трогать переменные внутри!
-cat << 'EOF' > "$ZSHRC"
-# Включение Powerlevel10k Instant Prompt. Должно быть в самом верху файла.
-if [[ -r "${XDG_CACHE_HOME:-$HOME/.cache}/p10k-instant-prompt-${(%):-%n}.zsh" ]]; then
-  source "${XDG_CACHE_HOME:-$HOME/.cache}/p10k-instant-prompt-${(%):-%n}.zsh"
-fi
-
-# Путь к установке Oh My Zsh.
-export ZSH="$HOME/.oh-my-zsh"
-
-EOF
-
-if [ "$P10K_OK" = "1" ]; then
-  cat << 'EOF' >> "$ZSHRC"
-# Установка темы Powerlevel10k
-ZSH_THEME="powerlevel10k/powerlevel10k"
-
-EOF
-fi
-
-{
-cat << 'EOF'
-# Подключаемые плагины (встроенные + успешно скачанные)
-plugins=(
-    git
-    z
-EOF
-printf '%s' "$PLUGIN_LINES"
-cat << 'EOF'
-)
-
-# Загрузка Oh My Zsh
-source $ZSH/oh-my-zsh.sh
-
-# Локальные бинарники пользователя (yazi и др.)
-export PATH="$HOME/.local/bin:$PATH"
-
-# Подключение пользовательских настроек p10k, если файл существует
-[[ ! -f ~/.p10k.zsh ]] || source ~/.p10k.zsh
-EOF
-} >> "$ZSHRC"
-
-echo "=== 8. Смена командной оболочки по умолчанию на Zsh ==="
+echo "=== 6. Смена командной оболочки по умолчанию на Zsh ==="
 ZSH_PATH="$(command -v zsh)"
-set +e
-chsh -s "$ZSH_PATH"
-CHSH_STATUS=$?
-set -e
-if [ "$CHSH_STATUS" -ne 0 ]; then
-  warn "Не удалось сменить оболочку через chsh (код $CHSH_STATUS). Выполните вручную: chsh -s $ZSH_PATH или войдите командой 'zsh'."
+CUR_SHELL="$(getent passwd "$(id -u)" 2>/dev/null | cut -d: -f7)"
+if [ -z "$CUR_SHELL" ]; then
+  CUR_SHELL="$(grep "^$(id -un):" /etc/passwd | cut -d: -f7)"
+fi
+if [ "$CUR_SHELL" = "$ZSH_PATH" ]; then
+  echo "Оболочка по умолчанию уже zsh — пропускаем."
+else
+  set +e
+  chsh -s "$ZSH_PATH"
+  CHSH_STATUS=$?
+  set -e
+  if [ "$CHSH_STATUS" -ne 0 ]; then
+    warn "Не удалось сменить оболочку через chsh (код $CHSH_STATUS). Выполните вручную: chsh -s $ZSH_PATH или войдите командой 'zsh'."
+  fi
 fi
 
-echo "=== 9. Предупреждение о шрифтах в приветствии (MOTD) ==="
-$SUDO tee /etc/motd > /dev/null << 'EOF' || warn "Не удалось записать /etc/motd (нет прав?)."
+echo "=== 7. Предупреждение о шрифтах в приветствии (MOTD) ==="
+if grep -q "MesloLGS NF" /etc/motd 2>/dev/null; then
+  echo "MOTD уже содержит предупреждение о шрифтах — пропускаем."
+else
+  $SUDO tee /etc/motd > /dev/null << 'EOF' || warn "Не удалось записать /etc/motd (нет прав?)."
 
 =================================================================
  ВНИМАНИЕ: Если у вас не установлен шрифт, то некоторые
@@ -237,10 +279,11 @@ $SUDO tee /etc/motd > /dev/null << 'EOF' || warn "Не удалось запис
 =================================================================
 
 EOF
+fi
 
-echo "=== 10. Настройка редактора Nano (~/.nanorc) ==="
-if agree "Улучшить конфигурацию nano (~/.nanorc)?"; then
-  cat << 'EOF' > "$HOME/.nanorc" || warn "Не удалось записать ~/.nanorc."
+echo "=== 8. Настройка редактора Nano (~/.nanorc) ==="
+NANO_TMP="$(mktemp)"
+cat << 'EOF' > "$NANO_TMP"
 set linenumbers
 # set mouse
 set softwrap
@@ -249,16 +292,33 @@ set tabsize 4
 set tabstospaces
 include "/usr/share/nano/*.nanorc"
 EOF
-else
+if [ -f "$HOME/.nanorc" ] && cmp -s "$HOME/.nanorc" "$NANO_TMP"; then
+  echo "$HOME/.nanorc уже настроен точно так же — пропускаем."
+  rm -f "$NANO_TMP"
+elif ! agree "Улучшить конфигурацию nano (~/.nanorc)?"; then
   echo "Пропускаем настройку nano."
+  rm -f "$NANO_TMP"
+else
+  if [ -f "$HOME/.nanorc" ]; then
+    backup_file "$HOME/.nanorc"
+  fi
+  if mv "$NANO_TMP" "$HOME/.nanorc"; then
+    chmod 644 "$HOME/.nanorc"
+  else
+    warn "Не удалось записать ~/.nanorc."
+    rm -f "$NANO_TMP"
+  fi
 fi
 
-echo "=== 11. Установка файлового менеджера Yazi ==="
+echo "=== 9. Файловый менеджер Yazi ==="
 YAZI_OK=0
 ARCH="$(uname -m)"
 if [ "$ARCH" != "x86_64" ]; then
   warn "Yazi пропущен: архитектура $ARCH не поддерживается автоматической установкой (нужен x86_64)."
-elif ! agree "Установить файловый менеджер yazi"; then
+elif [ -x "$HOME/.local/bin/yazi" ]; then
+  YAZI_OK=1
+  echo "Yazi уже установлен в ~/.local/bin — пропускаем загрузку."
+elif ! agree "Установить файловый менеджер yazi (бинарник с GitHub)?"; then
   echo "Пропускаем установку yazi."
 else
   Y_TMP="$(mktemp -d)"
@@ -279,7 +339,10 @@ else
   rm -rf "$Y_TMP"
 fi
 
-if [ "$YAZI_OK" = "1" ]; then
+echo "=== 10. Применение изменений к ~/.zshrc ==="
+ZSHRC="$HOME/.zshrc"
+
+append_y_block() {
   cat << 'EOF' >> "$ZSHRC"
 
 # Интеграция Yazi (автоматический cd при выходе)
@@ -291,28 +354,108 @@ function y() {
         command rm -f -- "$tmp"
 }
 EOF
+}
+
+if [ "$REGEN" = "1" ]; then
+  # Полная генерация. Бэкап — непосредственно перед изменением.
+  if [ -f "$ZSHRC" ]; then
+    backup_file "$ZSHRC"
+  fi
+  cat << 'EOF' > "$ZSHRC"
+# Включение Powerlevel10k Instant Prompt. Должно быть в самом верху файла.
+if [[ -r "${XDG_CACHE_HOME:-$HOME/.cache}/p10k-instant-prompt-${(%):-%n}.zsh" ]]; then
+  source "${XDG_CACHE_HOME:-$HOME/.cache}/p10k-instant-prompt-${(%):-%n}.zsh"
+fi
+
+# Путь к установке Oh My Zsh.
+export ZSH="$HOME/.oh-my-zsh"
+
+EOF
+
+  if [ "$THEME_WANT" = "1" ] && [ "$P10K_OK" = "1" ]; then
+    cat << 'EOF' >> "$ZSHRC"
+# Установка темы Powerlevel10k
+ZSH_THEME="powerlevel10k/powerlevel10k"
+
+EOF
+  fi
+
+  {
+    cat << 'EOF'
+# Подключаемые плагины (встроенные + успешно скачанные)
+plugins=(
+    git
+    z
+EOF
+    printf '%s' "$PLUGIN_LINES"
+    cat << 'EOF'
+)
+
+# Загрузка Oh My Zsh
+source $ZSH/oh-my-zsh.sh
+
+# Локальные бинарники пользователя (yazi и др.)
+export PATH="$HOME/.local/bin:$PATH"
+
+# Подключение пользовательских настроек p10k, если файл существует
+[[ ! -f ~/.p10k.zsh ]] || source ~/.p10k.zsh
+EOF
+  } >> "$ZSHRC"
+
+  if [ "$YAZI_OK" = "1" ]; then
+    append_y_block
+  fi
+  echo "$HOME/.zshrc сгенерирован заново."
+else
+  # Сохраняем существующий конфиг: добавляем только то, чего не хватает.
+  NEED_PATH=0
+  NEED_Y=0
+  # Ищем литеральную строку с $HOME — раскрытие переменной здесь не нужно.
+  # shellcheck disable=SC2016
+  if ! grep -qF 'export PATH="$HOME/.local/bin:$PATH"' "$ZSHRC"; then
+    NEED_PATH=1
+  fi
+  if [ "$YAZI_OK" = "1" ] && ! grep -qF 'function y()' "$ZSHRC"; then
+    NEED_Y=1
+  fi
+  if [ "$NEED_PATH" = "0" ] && [ "$NEED_Y" = "0" ]; then
+    echo "$HOME/.zshrc уже содержит все нужные строки — оставляем как есть."
+  else
+    backup_file "$ZSHRC"
+    if [ "$NEED_PATH" = "1" ]; then
+      cat << 'EOF' >> "$ZSHRC"
+
+# Локальные бинарники пользователя (yazi и др.)
+export PATH="$HOME/.local/bin:$PATH"
+EOF
+      echo "Добавлена строка PATH (~/.local/bin)."
+    fi
+    if [ "$NEED_Y" = "1" ]; then
+      append_y_block
+      echo "Добавлена функция y() (интеграция yazi)."
+    fi
+  fi
 fi
 
 # ------------------- Итоговый отчёт -------------------
 
 echo ""
 echo "================================================================="
-echo " Установка завершена! Установлено:"
+echo " Установка завершена! Состояние системы:"
 echo "   - Zsh + Oh My Zsh (обязательно)"
-if [ "$P10K_OK" = "1" ]; then
+if [ "$P10K_OK" = "1" ] && [ "$THEME_WANT" = "1" ]; then
   echo "   - Тема Powerlevel10k"
 fi
 if [ -n "$PLUGIN_LINES" ]; then
   echo "   - Плагины zsh: автодополнение, подсветка синтаксиса"
 fi
-echo "   - Конфигурация ~/.zshrc (+ PATH ~/.local/bin)"
+if [ -x "$HOME/.local/bin/yazi" ]; then
+  echo "   - Yazi: ~/.local/bin (команда y)"
+fi
 echo ""
 echo " Дальнейшие шаги:"
 echo "   1. Перезапустите терминал или выполните: zsh"
 echo "   2. Настройте вид темы: p10k configure"
-if [ "$YAZI_OK" = "1" ]; then
-  echo "   3. Файловый менеджер: команда y"
-fi
 echo "================================================================="
 
 # Обязательный список ошибок в самом конце
