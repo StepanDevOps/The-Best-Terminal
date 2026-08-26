@@ -2,14 +2,20 @@
 
 # =================================================================
 #  The-Best-Terminal — настройка терминала Zsh + Oh My Zsh (+ p10k)
-#  Опционально (интерактивные вопросы): nano, yazi.
+#  Опционально (интерактивные вопросы): nano, yazi, Neovim + AstroNvim.
+#  В составе Neovim настраиваются:
+#    - буфер обмена: WSL (win32yank.exe), SSH (OSC52), локально
+#      (xclip/wl-clipboard);
+#    - проверка орфографии en+ru с переключением <Пробел> u s;
+#    - хоткеи на русской раскладке (langmapper.nvim): Ctrl+Ы = Ctrl+S.
 #
 #  Скрипт ИДЕМПОТЕНТЕН: его можно безопасно запускать повторно
 #  на системе, где уже работала предыдущая версия.
 #    - существующие Oh My Zsh/zsh не переустанавливаются;
 #    - перезапись ~/.zshrc — только с явного согласия (Enter = Нет);
 #    - строки в .zshrc/.nanorc/MOTD не дублируются;
-#    - плагины/тема не перекачиваются, если каталоги уже есть.
+#    - плагины/тема не перекачиваются, если каталоги уже есть;
+#    - Neovim перекачивается только когда версия в /opt устарела.
 #
 #  Работает и от root, и от обычного пользователя.
 #  Критические ошибки прерывают установку, некритичные собираются
@@ -262,10 +268,13 @@ else
 fi
 
 echo "=== 7. Предупреждение о шрифтах в приветствии (MOTD) ==="
-# Актуальным считаем MOTD, где есть и предупреждение о шрифтах, и строка про nvim:
-# при выходе новых шагов установки старые записи корректно обновятся один раз.
-if grep -q "MesloLGS NF" /etc/motd 2>/dev/null && grep -q "открыть редактор Neovim" /etc/motd 2>/dev/null; then
-  echo "MOTD уже содержит предупреждение о шрифтах и строку nvim — пропускаем."
+# Актуальным считаем MOTD, где есть предупреждение о шрифтах, строка про nvim
+# и строка про русскую раскладку: при выходе новых шагов установки старые
+# записи корректно обновятся один раз.
+if grep -q "MesloLGS NF" /etc/motd 2>/dev/null \
+   && grep -q "открыть редактор Neovim" /etc/motd 2>/dev/null \
+   && grep -q "русской раскладке" /etc/motd 2>/dev/null; then
+  echo "MOTD уже содержит предупреждение о шрифтах и актуальные строки nvim — пропускаем."
 else
   $SUDO tee /etc/motd > /dev/null << 'EOF' || warn "Не удалось записать /etc/motd (нет прав?)."
 
@@ -281,6 +290,10 @@ else
     zsh - войти в новый красивый терминал.
     p10k configure - конфигурация визуального отображения темы.
     nvim - открыть редактор Neovim (IDE).
+        проверка орфографии включена (en+ru),
+        переключение: пробел u s.
+        хоткеи работают на русской раскладке (Ctrl+Ы = Ctrl+S,
+        <Лидер>фф = <Leader>ff) благодаря langmapper.nvim.
     y (yazi) - файловый менеджер (если установлен).
 =================================================================
 
@@ -445,6 +458,7 @@ fi
 
 echo "=== 11. Установка Neovim + AstroNvim ==="
 NVIM_OK=0
+NVIM_EXTRAS_OK=0
 DO_NVIM=0
 if [ "$NVIM_INSTALL" = "1" ]; then
   DO_NVIM=1
@@ -457,9 +471,11 @@ else
 fi
 
 if [ "$DO_NVIM" = "1" ]; then
-  # 11.1 Рекомендуемые зависимости: поиск в telescope, компиляция парсеров treesitter.
-  if ! $SUDO apt install -y ripgrep build-essential; then
-    warn "Не удалось установить зависимости Neovim (ripgrep/build-essential) — редактор установится, но часть функций может не работать."
+  # 11.1 Рекомендуемые зависимости: поиск в telescope (ripgrep), компиляция
+  # парсеров treesitter (build-essential), буфер обмена локального Linux
+  # (xclip — X11, wl-clipboard — Wayland).
+  if ! $SUDO apt install -y ripgrep build-essential xclip wl-clipboard; then
+    warn "Не удалось установить зависимости Neovim (ripgrep/build-essential/xclip/wl-clipboard) — редактор установится, но часть функций (поиск, буфер обмена, компиляция парсеров) может не работать."
   fi
 
   # 11.2 Старый nvim из apt мог остаться от предыдущих попыток — убираем тихо:
@@ -468,26 +484,39 @@ if [ "$DO_NVIM" = "1" ]; then
   $SUDO apt remove -y nvim neovim > /dev/null 2>&1
   set -e
 
-  # 11.3 Свежий релиз Neovim с GitHub в /opt. Повторный запуск обновляет
-  # существующую установку поверх.
-  N_TMP="$(mktemp -d)"
-  N_URL="https://github.com/neovim/neovim/releases/latest/download/nvim-linux-x86_64.tar.gz"
-  if [ "$(uname -m)" != "x86_64" ]; then
-    warn "Neovim пропущен: архитектура $(uname -m) не поддерживается автоматической установкой (нужен x86_64)."
-  elif curl -fSL --retry 3 --retry-delay 2 -o "$N_TMP/nvim.tar.gz" "$N_URL" && [ -s "$N_TMP/nvim.tar.gz" ]; then
-    if $SUDO rm -rf /opt/nvim-linux-x86_64 \
-       && $SUDO tar -C /opt -xzf "$N_TMP/nvim.tar.gz" \
-       && [ -x /opt/nvim-linux-x86_64/bin/nvim ]
-    then
-      NVIM_OK=1
-      echo "Neovim установлен/обновлён: /opt/nvim-linux-x86_64 ($(/opt/nvim-linux-x86_64/bin/nvim --version | head -n 1))."
-    else
-      warn "Не удалось распаковать Neovim в /opt — редактор не установлен."
-    fi
-  else
-    warn "Не удалось скачать тарбол Neovim с GitHub."
+  # 11.3 Свежий релиз Neovim с GitHub в /opt. Идемпотентность с оптимизацией:
+  # установленная версия сверяется с последним релизом на GitHub, и при
+  # совпадении скачивание/распаковка полностью пропускаются.
+  NVIM_CURRENT_TAG=""
+  if [ -x /opt/nvim-linux-x86_64/bin/nvim ]; then
+    NVIM_CURRENT_TAG="$(/opt/nvim-linux-x86_64/bin/nvim --version 2>/dev/null | sed -n '1s/^NVIM \(v[0-9][^ ]*\).*$/\1/p')"
   fi
-  rm -rf "$N_TMP"
+  # При сбое API тег остаётся пустым — тогда работаем по-старому (скачиваем).
+  NVIM_LATEST_TAG="$(curl -fsSL --retry 2 https://api.github.com/repos/neovim/neovim/releases/latest 2>/dev/null \
+    | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+  if [ -n "$NVIM_CURRENT_TAG" ] && [ -n "$NVIM_LATEST_TAG" ] && [ "$NVIM_CURRENT_TAG" = "$NVIM_LATEST_TAG" ]; then
+    NVIM_OK=1
+    echo "Neovim $NVIM_CURRENT_TAG уже установлен в /opt и актуален — обновление не требуется."
+  else
+    N_TMP="$(mktemp -d)"
+    N_URL="https://github.com/neovim/neovim/releases/latest/download/nvim-linux-x86_64.tar.gz"
+    if [ "$(uname -m)" != "x86_64" ]; then
+      warn "Neovim пропущен: архитектура $(uname -m) не поддерживается автоматической установкой (нужен x86_64)."
+    elif curl -fSL --retry 3 --retry-delay 2 -o "$N_TMP/nvim.tar.gz" "$N_URL" && [ -s "$N_TMP/nvim.tar.gz" ]; then
+      if $SUDO rm -rf /opt/nvim-linux-x86_64 \
+         && $SUDO tar -C /opt -xzf "$N_TMP/nvim.tar.gz" \
+         && [ -x /opt/nvim-linux-x86_64/bin/nvim ]
+      then
+        NVIM_OK=1
+        echo "Neovim установлен/обновлён: /opt/nvim-linux-x86_64 ($(/opt/nvim-linux-x86_64/bin/nvim --version | head -n 1))."
+      else
+        warn "Не удалось распаковать Neovim в /opt — редактор не установлен."
+      fi
+    else
+      warn "Не удалось скачать тарбол Neovim с GitHub."
+    fi
+    rm -rf "$N_TMP"
+  fi
 
   if [ "$NVIM_OK" != "1" ]; then
     echo "AstroNvim пропущен: нет рабочего Neovim."
@@ -501,7 +530,212 @@ if [ "$DO_NVIM" = "1" ]; then
       fi
     }
 
-    # 11.5 Шаблон AstroNvim.
+    # 11.5 Локальные дополнения Neovim: файл настроек в шаблоне, словари
+    # орфографии en+ru, win32yank.exe под WSL. Вызывается ТОЛЬКО после
+    # развёртывания чистого шаблона AstroNvim (чужие конфиги не трогаем).
+    deploy_nvim_extras() {
+      local extras_dir="$HOME/.config/nvim/lua/plugins"
+      local extras_file="$extras_dir/zz-local-extras.lua"
+      local extras_tmp
+      extras_tmp="$(mktemp)"
+      cat << 'LUAEOF' > "$extras_tmp"
+-- =================================================================
+-- [the-best-terminal] Локальные дополнения к конфигурации Neovim.
+-- Файл создан автоматически скриптом install_zsh.sh.
+-- Можно свободно редактировать вручную: при повторных запусках
+-- скрипт перезаписывает файл только вместе с заменой шаблона
+-- AstroNvim.
+--
+-- Содержимое:
+--   1. Буфер обмена: WSL -> win32yank.exe, SSH -> OSC52,
+--      локально -> автодетект Neovim (xclip/wl-clipboard/xsel)
+--   2. Проверка орфографии en+ru (переключение: <Пробел>u s)
+--   3. Хоткеи на русской раскладке (langmapper.nvim):
+--      Ctrl+Ы работает как Ctrl+S, <Лидер>фф как <Leader>ff и т.д.
+-- =================================================================
+
+-- Лидер задаём заранее: он нужен langmapper'у до загрузки остальных плагинов
+-- (значения совпадают с дефолтами AstroNvim).
+vim.g.mapleader = " "
+vim.g.maplocalleader = ","
+
+---------------------------------------------------------------------
+-- 1. Буфер обмена
+---------------------------------------------------------------------
+local uname_release = vim.uv.os_uname().release or ""
+local is_wsl = (vim.env.WSL_DISTRO_NAME ~= nil and vim.env.WSL_DISTRO_NAME ~= "")
+  or uname_release:lower():find("microsoft") ~= nil
+
+local function is_ssh()
+  local conn = vim.env.SSH_CONNECTION
+  return conn ~= nil and conn ~= ""
+end
+
+if is_wsl then
+  if vim.fn.executable("win32yank.exe") == 1 then
+    vim.g.clipboard = {
+      name = "win32yank",
+      copy = { ["+"] = "win32yank.exe -i --crlf", ["*"] = "win32yank.exe -i --crlf" },
+      paste = { ["+"] = "win32yank.exe -o --lf", ["*"] = "win32yank.exe -o --lf" },
+      cache_enabled = 0,
+    }
+  else
+    vim.notify_once("win32yank.exe не найден в PATH — буфер обмена WSL не настроен", vim.log.levels.WARN)
+  end
+elseif is_ssh() then
+  -- Буфер обмена через OSC52: текст кодируется в base64 и отправляется
+  -- терминалу escape-последовательностью; терминал кладёт его в свой
+  -- локальный буфер. Работает поверх SSH без X-форвардинга.
+  -- Требуется поддержка OSC52 в терминале (Windows Terminal, kitty,
+  -- WezTerm, Alacritty, iTerm2...). Для tmux включите: set -g set-clipboard on
+  local ok_osc52, osc52 = pcall(require, "vim.ui.clipboard.osc52")
+  if ok_osc52 then -- встроенный провайдер (Neovim >= 0.12), с поддержкой вставки
+    vim.g.clipboard = {
+      name = "OSC 52",
+      copy = { ["+"] = osc52.copy("+"), ["*"] = osc52.copy("*") },
+      paste = { ["+"] = osc52.paste("+"), ["*"] = osc52.paste("*") },
+    }
+  else
+    -- Резервная реализация: только копирование (вставку через OSC52
+    -- поддерживают немногие терминалы)
+    local function osc52_copy(lines)
+      local encoded = vim.base64.encode(table.concat(lines, "\n"))
+      while #encoded > 0 do
+        io.stderr:write("\27]52;c;", encoded:sub(1, 1800))
+        encoded = encoded:sub(1801)
+      end
+      io.stderr:write("\7") -- BEL завершает последовательность
+    end
+    vim.g.clipboard = {
+      name = "OSC 52",
+      copy = { ["+"] = osc52_copy, ["*"] = osc52_copy },
+      paste = { ["+"] = function() return {} end, ["*"] = function() return {} end },
+    }
+  end
+end
+-- Иначе ничего не переопределяем: Neovim сам найдёт xclip/wl-clipboard/xsel.
+
+---------------------------------------------------------------------
+-- 2. Проверка орфографии (en + ru). Словари предзагружены скриптом
+-- в ~/.local/share/nvim/site/spell
+---------------------------------------------------------------------
+vim.opt.spell = true
+vim.opt.spelllang = { "en", "ru" }
+
+-- Переключение проверки орфографии
+vim.keymap.set("n", "<Leader>us", function()
+  vim.opt.spell:invert()
+  vim.notify("Проверка орфографии: " .. (vim.opt.spell:get() and "включена" or "выключена"))
+end, { desc = "Toggle spell checking (en+ru)", silent = true })
+
+---------------------------------------------------------------------
+-- 3. Русская раскладка хоткеев
+---------------------------------------------------------------------
+return {
+  {
+    "Wansmer/langmapper.nvim",
+    lazy = false,
+    priority = 10000, -- грузится раньше других стартовых плагинов и «оборачивает»
+                      -- vim.keymap.set: все маппинги, зарегистрированные после него
+                      -- (весь AstroNvim и лениво загружаемые плагины), автоматически
+                      -- получают кириллические дубли. Дефолтный конфиг langmapper уже
+                      -- содержит раскладку ЙЦУКЕН ("ru").
+    config = function()
+      local function escape(str)
+        return vim.fn.escape(str, [[;,."|\]])
+      end
+
+      -- ЙЦУКЕН -> QWERTY для одиночных команд нормального режима
+      -- (движения hjkl/w/b/e, :, /, ? и т.п.), см. :h langmap
+      local en       = [[`qwertyuiop[]asdfghjkl;'zxcvbnm]]
+      local ru       = [[ёйцукенгшщзхъфывапролджэячсмить]]
+      local en_shift = [[~QWERTYUIOP{}ASDFGHJKL:"ZXCVBNM<>]]
+      local ru_shift = [[ËЙЦУКЕНГШЩЗХЪФЫВАПРОЛДЖЭЯЧСМИТЬБЮ]]
+
+      vim.opt.langmap = vim.fn.join({
+        escape(ru_shift) .. ";" .. escape(en_shift),
+        escape(ru) .. ";" .. escape(en),
+      }, ",")
+
+      require("langmapper").setup({})
+
+      -- Страховка: перевести маппинги, зарегистрированные до загрузки
+      -- langmapper (встроенные vimscript-плагины вроде netrw и т.п.)
+      vim.api.nvim_create_autocmd("User", {
+        pattern = "VeryLazy",
+        callback = function()
+          require("langmapper").automapping({ global = true, buffer = false })
+        end,
+      })
+    end,
+  },
+}
+LUAEOF
+      if ! mkdir -p "$extras_dir"; then
+        warn "Не удалось создать каталог $extras_dir — дополнения Neovim не записаны."
+        rm -f "$extras_tmp"
+        return 0
+      fi
+      if [ -f "$extras_file" ] && cmp -s "$extras_file" "$extras_tmp"; then
+        rm -f "$extras_tmp"
+        echo "Дополнения Neovim ($extras_file) уже актуальны."
+      elif mv "$extras_tmp" "$extras_file" && chmod 644 "$extras_file"; then
+        echo "Записаны дополнения Neovim: $extras_file (буфер обмена, орфография en+ru, русская раскладка)."
+      else
+        warn "Не удалось записать $extras_file."
+        rm -f "$extras_tmp"
+        return 0
+      fi
+      NVIM_EXTRAS_OK=1
+
+      # Словари орфографии — чтобы nvim не предлагал скачивание при первом
+      # использовании проверки правописания. ru-словаря нет в git-репозитории
+      # vim, поэтому берём с официального зеркала (его же использует сам vim).
+      local spell_dir="$HOME/.local/share/nvim/site/spell" lang url
+      if mkdir -p "$spell_dir"; then
+        for lang in en ru; do
+          url="https://ftp.nluug.nl/pub/vim/runtime/spell/${lang}.utf-8.spl"
+          if [ -s "$spell_dir/$lang.utf-8.spl" ]; then
+            echo "Словарь орфографии '$lang' уже установлен — пропускаем."
+          elif retry 3 curl -fsSL -o "$spell_dir/$lang.utf-8.spl" "$url"; then
+            echo "Скачан словарь орфографии: $lang.utf-8.spl"
+          else
+            warn "Не удалось скачать словарь орфографии '$lang' (nvim предложит скачать его сам при первом использовании)."
+            rm -f "$spell_dir/$lang.utf-8.spl"
+          fi
+        done
+      else
+        warn "Не удалось создать каталог словарей $spell_dir."
+      fi
+
+      # WSL: win32yank.exe для системного буфера обмена Windows
+      if grep -qi microsoft /proc/version 2>/dev/null; then
+        local w32="$HOME/.local/bin/win32yank.exe"
+        local w32_tmp
+        if [ -x "$w32" ]; then
+          echo "win32yank.exe уже установлен — пропускаем."
+        elif ! command -v unzip > /dev/null 2>&1; then
+          warn "unzip не найден — win32yank.exe не установлен, буфер обмена WSL работать не будет."
+        else
+          w32_tmp="$(mktemp -d)"
+          if retry 3 curl -fsSL -o "$w32_tmp/w32.zip" \
+                "https://github.com/equalsraf/win32yank/releases/download/v0.1.1/win32yank-x64.zip" \
+             && unzip -oq "$w32_tmp/w32.zip" -d "$w32_tmp" \
+             && [ -f "$w32_tmp/win32yank.exe" ] \
+             && mkdir -p "$HOME/.local/bin" \
+             && cp "$w32_tmp/win32yank.exe" "$w32" \
+             && chmod +x "$w32"
+          then
+            echo "win32yank.exe установлен в ~/.local/bin (буфер обмена WSL)."
+          else
+            warn "Не удалось установить win32yank.exe — буфер обмена WSL в nvim работать не будет."
+          fi
+          rm -rf "$w32_tmp"
+        fi
+      fi
+    }
+
+    # 11.6 Шаблон AstroNvim.
     if [ -d "$HOME/.config/nvim" ]; then
       if agree_no "Найден существующий ~/.config/nvim. Заменить его на чистый шаблон AstroNvim?"; then
         if backup_dir_if_exists "$HOME/.config/nvim" \
@@ -512,16 +746,19 @@ if [ "$DO_NVIM" = "1" ]; then
           if retry 3 git clone --depth=1 https://github.com/AstroNvim/template "$HOME/.config/nvim"; then
             rm -rf "$HOME/.config/nvim/.git"
             echo "Шаблон AstroNvim склонирован в ~/.config/nvim (плагины доустановятся при первом запуске nvim)."
+            deploy_nvim_extras
           else
             warn "Не удалось клонировать шаблон AstroNvim — IDE-конфигурация не развёрнута (nvim при этом установлен)."
           fi
         fi
       else
         echo "$HOME/.config/nvim оставляем как есть."
+        echo "Дополнения скрипта (буфер обмена, орфография, русская раскладка) не применялись — см. раздел «Neovim» в README проекта."
       fi
     elif retry 3 git clone --depth=1 https://github.com/AstroNvim/template "$HOME/.config/nvim"; then
       rm -rf "$HOME/.config/nvim/.git"
       echo "Шаблон AstroNvim склонирован в ~/.config/nvim (плагины доустановятся при первом запуске nvim)."
+      deploy_nvim_extras
     else
       warn "Не удалось клонировать шаблон AstroNvim — IDE-конфигурация не развёрнута (nvim при этом установлен)."
     fi
@@ -559,6 +796,11 @@ if [ -x "$HOME/.local/bin/yazi" ]; then
 fi
 if [ -x /opt/nvim-linux-x86_64/bin/nvim ]; then
   echo "   - Neovim: /opt/nvim-linux-x86_64 (команда nvim, IDE на AstroNvim)"
+fi
+if [ "$NVIM_EXTRAS_OK" = "1" ]; then
+  echo "   - Дополнения nvim: буфер обмена (WSL/SSH/локально),"
+  echo "     орфография en+ru (переключение: пробел u s),"
+  echo "     хоткеи на русской раскладке (langmapper)"
 fi
 echo ""
 echo " Дальнейшие шаги:"
