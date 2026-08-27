@@ -13,13 +13,25 @@
 #  на системе, где уже работала предыдущая версия.
 #    - существующие Oh My Zsh/zsh не переустанавливаются;
 #    - перезапись ~/.zshrc — только с явного согласия (Enter = Нет);
-#    - строки в .zshrc/.nanorc/MOTD не дублируются;
+#    - строки в .zshrc/.nanorc не дублируются;
 #    - плагины/тема не перекачиваются, если каталоги уже есть;
 #    - Neovim перекачивается только когда версия в /opt устарела.
 #
+#  НАСТРОЙКА ТОЛЬКО ДЛЯ ЦЕЛЕВОГО ПОЛЬЗОВАТЕЛЯ:
+#    - по умолчанию настраивается тот, кто запустил скрипт;
+#    - при запуске от root цель = SUDO_USER, иначе нужен --user <user>;
+#    - оболочка root (и других пользователей) НЕ меняется на zsh,
+#      явный --user root допускается для однопользовательских контейнеров;
+#    - баннер-гайд пишется в ~/.zshrc цели, глобальный /etc/motd не трогаем.
+#
+#  Примеры запуска:
+#    bash install_zsh.sh                 # от имени нужного пользователя
+#    sudo -u user bash install_zsh.sh    # от root ради пользователя user
+#    sudo bash install_zsh.sh --user user
+#
 #  Работает и от root, и от обычного пользователя.
-#  Критические ошибки прерывают установку, некритичные собираются
-#  и выводятся списком в конце работы скрипта.
+#  Критические ошибки прерывают установку и попадают в итоговый отчёт;
+#  некритичные собираются и выводятся списком в конце работы скрипта.
 # =================================================================
 
 set -e
@@ -36,6 +48,7 @@ NVIM_INSTALL="${NVIM_INSTALL:-auto}"
 # ------------------- Обработка ошибок -------------------
 
 ERRORS=()
+CRIT_OCCURRED=0
 
 warn() {
   echo "  [!] ОШИБКА: $*" >&2
@@ -54,7 +67,11 @@ print_error_report() {
       echo "   $i) $msg"
       i=$((i + 1))
     done
-    echo " Установка в целом завершена, но перечисленное могло не настроиться."
+    if [ "${CRIT_OCCURRED:-0}" = "1" ]; then
+      echo " Установка ПРЕРВАНА из-за критической ошибки (см. выше)."
+    else
+      echo " Установка в целом завершена, но перечисленное могло не настроиться."
+    fi
   fi
   echo "======================================================="
 }
@@ -63,6 +80,10 @@ die() {
   echo "" >&2
   echo "[X] КРИТИЧЕСКАЯ ОШИБКА: установка прервана." >&2
   echo "    Причина: $*" >&2
+  # Критическая ошибка должна попасть в итоговый отчёт, иначе в конце
+  # напечатается ложное «Ошибок не обнаружено» при наличии сбоя выше.
+  ERRORS+=("КРИТИЧЕСКАЯ ОШИБКА (установка прервана): $*")
+  CRIT_OCCURRED=1
   print_error_report
   exit 1
 }
@@ -81,16 +102,68 @@ if [ "$(id -u)" -ne 0 ]; then
   fi
 fi
 
+# ------------------- Целевой пользователь -------------------
+# Настраиваем оболочку и пользовательские конфиги (Oh My Zsh, ~/.zshrc,
+# Neovim, yazi…) ТОЛЬКО для целевого пользователя. По умолчанию это тот,
+# кто запустил скрипт. При запуске от root (в т.ч. через sudo) целью
+# считается SUDO_USER; если он не задан — требуем явный --user <user>,
+# чтобы случайно не перенастроить и не сломать оболочку root.
+# Явный --user root допускается (однопользовательские контейнеры).
+TARGET_USER=""
+INSTALL_USER="${INSTALL_USER:-}"
+
+# Разбор аргументов: --user <имя> или --user=<имя>
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --user)
+      TARGET_USER="${2:-}"
+      if [ $# -ge 2 ]; then shift 2; else shift; fi
+      ;;
+    --user=*)
+      TARGET_USER="${1#--user=}"
+      shift
+      ;;
+    *)
+      shift
+      ;;
+  esac
+done
+[ -z "$TARGET_USER" ] && TARGET_USER="$INSTALL_USER"
+
+resolve_target() {
+  if [ -n "$TARGET_USER" ]; then
+    if ! getent passwd "$TARGET_USER" > /dev/null 2>&1; then
+      die "Пользователь '$TARGET_USER' не существует в системе."
+    fi
+  elif [ "$(id -u)" -eq 0 ]; then
+    if [ -n "$SUDO_USER" ] && [ "$SUDO_USER" != "root" ]; then
+      TARGET_USER="$SUDO_USER"
+    else
+      die "Запуск от имени root без указания целевого пользователя.
+    Укажите --user <пользователь> либо запустите скрипт от имени нужного
+    пользователя, например: sudo -u <пользователь> bash $0"
+    fi
+  else
+    TARGET_USER="$(id -un)"
+  fi
+  TARGET_HOME="$(getent passwd "$TARGET_USER" 2>/dev/null | cut -d: -f6)"
+  if [ -z "$TARGET_HOME" ] || [ ! -d "$TARGET_HOME" ]; then
+    die "Не удалось определить домашний каталог для пользователя '$TARGET_USER'."
+  fi
+  # Все пользовательские артефакты пишем в домашний каталог цели, даже
+  # если скрипт запущен от root (иначе всё попадёт в /root).
+  HOME="$TARGET_HOME"
+  export HOME
+}
+resolve_target
+
 # ------------------- Интерактивность -------------------
 # Частый случай поломки: запуск через "curl ... | bash" — stdin занят самим
 # скриптом, и read будет читать его текст. Пробуем переподключиться к терминалу.
 
 if [ "$NONINTERACTIVE" != "1" ] && [ ! -t 0 ]; then
   if ! exec 0< /dev/tty 2> /dev/null; then
-    echo "[X] Не найден интерактивный терминал (запуск через пайп?)." >&2
-    echo "    Скачайте скрипт и запустите файлом:" >&2
-    echo "      bash install_zsh.sh" >&2
-    exit 1
+    die "Не найден интерактивный терминал (запуск через пайп?). Скачайте скрипт и запустите файлом: bash install_zsh.sh"
   fi
 fi
 
@@ -144,6 +217,72 @@ backup_file() {
   local ts
   ts="$(date +%Y%m%d-%H%M%S)"
   cp "$1" "$1.bak.$ts" || warn "Не удалось создать бэкап $1 — файл будет изменён без копии."
+}
+
+# Возврат прав владельцу на созданные файлы/каталоги в его домашнем
+# каталоге. Нужно, когда скрипт запущен от root ради другого
+# пользователя: тогда git/curl/mkdir создают root-овые файлы, и цель
+# не сможет их редактировать. При запуске от самого целевого
+# пользователя ничего не делаем.
+fix_owner() {
+  if [ "$(id -u)" -ne 0 ]; then
+    return 0
+  fi
+  if [ "$TARGET_USER" = "$(id -un)" ]; then
+    return 0
+  fi
+  local paths=(
+    "$TARGET_HOME/.oh-my-zsh"
+    "$TARGET_HOME/.zshrc"
+    "$TARGET_HOME/.zshrc.bak."*
+    "$TARGET_HOME/.p10k.zsh"
+    "$TARGET_HOME/.nanorc"
+    "$TARGET_HOME/.local/bin"
+    "$TARGET_HOME/.local/share/nvim"
+    "$TARGET_HOME/.local/state/nvim"
+    "$TARGET_HOME/.cache/nvim"
+    "$TARGET_HOME/.config/nvim"
+  )
+  local p
+  for p in "${paths[@]}"; do
+    [ -e "$p" ] || continue
+    chown -R --no-dereference "$TARGET_USER:" "$p" 2>/dev/null \
+      || warn "Не удалось выставить владельца $TARGET_USER для $p."
+  done
+  # Родительские каталоги .local/.config тоже могли быть созданы root'ом;
+  # иначе целевой пользователь не сможет создавать в них новые записи.
+  for p in "$TARGET_HOME/.local" "$TARGET_HOME/.config"; do
+    if [ -d "$p" ]; then
+      chown "$TARGET_USER:" "$p" 2>/dev/null || true
+    fi
+  done
+}
+
+# Баннер-гайд (шрифт, команды zsh/nvim/yazi) выводится ТОЛЬКО в
+# интерактивных zsh-сессиях целевого пользователя — в его ~/.zshrc.
+# Глобальный /etc/motd не трогаем, чтобы root/user2 не видели zsh-гайд.
+ensure_banner() {
+  local zrc="$HOME/.zshrc"
+  [ -f "$zrc" ] || return 0
+  grep -qF '# [the-best-terminal] banner' "$zrc" 2>/dev/null && return 0
+  cat << 'EOF' >> "$zrc"
+
+# [the-best-terminal] banner (показывается только в интерактивных zsh-сессиях)
+if [[ -o interactive ]]; then
+  print ""
+  print "================================================================="
+  print "  ВНИМАНИЕ: если не установлен шрифт, иконки в терминале Zsh"
+  print "  могут отображаться неправильно! Скачайте MesloLGS NF:"
+  print "  https://github.com/romkatv/powerlevel10k/blob/master/font.md"
+  print ""
+  print "  ГАЙД: zsh — войти в терминал; p10k configure — вид темы;"
+  print "  nvim — редактор (проверка орфографии en+ru: <Пробел>us,"
+  print "  хоткеи на русской раскладке через langmapper.nvim);"
+  print "  y (yazi) — файловый менеджер."
+  print "================================================================="
+fi
+EOF
+  echo "Баннер-гайд добавлен в $zrc (показывается только для пользователя $TARGET_USER)."
 }
 
 echo "=== 1. Обновление пакетов и установка Zsh, Git, Curl, Unzip ==="
@@ -251,54 +390,44 @@ install_plugin zsh-syntax-highlighting https://github.com/zsh-users/zsh-syntax-h
 
 echo "=== 6. Смена командной оболочки по умолчанию на Zsh ==="
 ZSH_PATH="$(command -v zsh)"
-CUR_SHELL="$(getent passwd "$(id -u)" 2>/dev/null | cut -d: -f7)"
+CUR_SHELL="$(getent passwd "$TARGET_USER" 2>/dev/null | cut -d: -f7)"
 if [ -z "$CUR_SHELL" ]; then
-  CUR_SHELL="$(grep "^$(id -un):" /etc/passwd | cut -d: -f7)"
+  CUR_SHELL="$(grep "^$TARGET_USER:" /etc/passwd | cut -d: -f7)"
 fi
 if [ "$CUR_SHELL" = "$ZSH_PATH" ]; then
-  echo "Оболочка по умолчанию уже zsh — пропускаем."
-else
+  echo "Оболочка по умолчанию для $TARGET_USER уже zsh — пропускаем."
+elif [ "$TARGET_USER" = "$(id -un)" ]; then
+  # Меняем собственную оболочку (скрипт запущен от целевого пользователя).
   set +e
   chsh -s "$ZSH_PATH"
   CHSH_STATUS=$?
   set -e
   if [ "$CHSH_STATUS" -ne 0 ]; then
-    warn "Не удалось сменить оболочку через chsh (код $CHSH_STATUS). Выполните вручную: chsh -s $ZSH_PATH или войдите командой 'zsh'."
+    warn "Не удалось сменить оболочку для $TARGET_USER через chsh (код $CHSH_STATUS). Выполните вручную: chsh -s $ZSH_PATH или войдите командой 'zsh'."
+  else
+    echo "Оболочка по умолчанию для $TARGET_USER изменена на zsh."
+  fi
+else
+  # Скрипт запущен от root/другого пользователя — меняем shell цели.
+  if [ "$(id -u)" -ne 0 ]; then
+    warn "Для смены оболочки пользователя $TARGET_USER нужны права root. Пропускаем (выполните вручную: sudo chsh -s $ZSH_PATH $TARGET_USER)."
+  else
+    set +e
+    chsh -s "$ZSH_PATH" "$TARGET_USER"
+    CHSH_STATUS=$?
+    set -e
+    if [ "$CHSH_STATUS" -ne 0 ]; then
+      warn "Не удалось сменить оболочку для $TARGET_USER через chsh (код $CHSH_STATUS). Выполните вручную: sudo chsh -s $ZSH_PATH $TARGET_USER."
+    else
+      echo "Оболочка по умолчанию для $TARGET_USER изменена на zsh (root/user2 остаются на bash)."
+    fi
   fi
 fi
 
-echo "=== 7. Предупреждение о шрифтах в приветствии (MOTD) ==="
-# Актуальным считаем MOTD, где есть предупреждение о шрифтах, строка про nvim
-# и строка про русскую раскладку: при выходе новых шагов установки старые
-# записи корректно обновятся один раз.
-if grep -q "MesloLGS NF" /etc/motd 2>/dev/null \
-   && grep -q "открыть редактор Neovim" /etc/motd 2>/dev/null \
-   && grep -q "русской раскладке" /etc/motd 2>/dev/null; then
-  echo "MOTD уже содержит предупреждение о шрифтах и актуальные строки nvim — пропускаем."
-else
-  $SUDO tee /etc/motd > /dev/null << 'EOF' || warn "Не удалось записать /etc/motd (нет прав?)."
-
-=================================================================
- ВНИМАНИЕ: Если у вас не установлен шрифт, то некоторые
- иконки в терминале Zsh могут отображаться неправильно!
- Скачайте и установите шрифт MesloLGS NF по этой ссылке:
- https://github.com/romkatv/powerlevel10k/blob/master/font.md
-=================================================================
-
-=================================================================
- ГАЙД ПО КОМАНДАМ:
-    zsh - войти в новый красивый терминал.
-    p10k configure - конфигурация визуального отображения темы.
-    nvim - открыть редактор Neovim (IDE).
-        проверка орфографии включена (en+ru),
-        переключение: пробел u s.
-        хоткеи работают на русской раскладке (Ctrl+Ы = Ctrl+S,
-        <Лидер>фф = <Leader>ff) благодаря langmapper.nvim.
-    y (yazi) - файловый менеджер (если установлен).
-=================================================================
-
-EOF
-fi
+echo "=== 7. Баннер-гайд (в ~/.zshrc целевого пользователя) ==="
+# Глобальный /etc/motd больше не трогаем: zsh-гайд должен видеть только
+# целевой пользователь в своей zsh-сессии, а root/user2 — нет. Сам баннер
+# дописывается в конце, после того как ~/.zshrc сформирован (шаги 10/11).
 
 echo "=== 8. Настройка редактора Nano (~/.nanorc) ==="
 NANO_TMP="$(mktemp)"
@@ -778,6 +907,11 @@ EOF
     echo "Добавлена строка PATH (/opt/nvim-linux-x86_64/bin) в $HOME/.zshrc."
   fi
 fi
+
+# Баннер-гайд и права на созданное — в самом конце, после того как
+# ~/.zshrc окончательно сформирован (шаги 10/11).
+ensure_banner
+fix_owner
 
 # ------------------- Итоговый отчёт -------------------
 
