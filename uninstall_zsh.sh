@@ -9,6 +9,9 @@
 #  пользователей не трогает. Системные базовые пакеты (zsh, git,
 #  curl, unzip) НЕ удаляются — это могло бы сломать систему.
 #
+#  Цель = root допускается (--user root / INSTALL_USER=root), но требует
+#  интерактивного подтверждения; в NONINTERACTIVE=1 нужен FORCE_ROOT=1.
+#
 #  Примеры:
 #    bash uninstall_zsh.sh                  # от имени нужного пользователя
 #    sudo -u user bash uninstall_zsh.sh     # от root ради пользователя user
@@ -107,8 +110,11 @@ resolve_target() {
       TARGET_USER="$SUDO_USER"
     else
       die "Запуск от имени root без указания целевого пользователя.
-    Укажите --user <пользователь> либо запустите скрипт от имени нужного
-    пользователя, например: sudo -u <пользователь> bash $0"
+    Укажите цель одним из способов:
+      sudo -u <пользователь> bash uninstall_zsh.sh
+      bash uninstall_zsh.sh --user <пользователь>
+      INSTALL_USER=root bash -c \"\$(curl -sSL …/uninstall_zsh.sh)\"   # удаление для самого root
+    (для root интерактивно потребуется подтверждение)"
     fi
   else
     TARGET_USER="$(id -un)"
@@ -142,6 +148,29 @@ agree() {
     *) return 0 ;;
   esac
 }
+
+# Подтверждение, если целью оказался root (защита от случайного удаления root).
+confirm_root_target() {
+  if [ "$TARGET_USER" != "root" ]; then
+    return 0
+  fi
+  if [ "$NONINTERACTIVE" = "1" ]; then
+    if [ "${FORCE_ROOT:-0}" = "1" ]; then
+      echo "  (неинтерактивный режим: удаление для root разрешено через FORCE_ROOT=1)"
+      return 0
+    fi
+    echo "  [!] Целевой пользователь — root, но NONINTERACTIVE=1 и FORCE_ROOT не задан." >&2
+    echo "      Удаление для root пропущено. Принудительно: FORCE_ROOT=1 bash uninstall_zsh.sh --user root" >&2
+    exit 0
+  fi
+  local reply
+  read -rp "ВНИМАНИЕ: целевой пользователь — root. Будут удалены настройки root. Продолжить? [y/N]: " reply
+  case "$reply" in
+    y|Y|д|Д|yes|YES|Yes|да|Да|ДА) echo "  Удаление для root подтверждено." ;;
+    *) echo "  Удаление для root отменено пользователем. Выход."; exit 0 ;;
+  esac
+}
+confirm_root_target
 
 # ------------------- Обнаружение компонентов -------------------
 
