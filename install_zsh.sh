@@ -290,27 +290,33 @@ fix_owner() {
 # интерактивных zsh-сессиях целевого пользователя — в его ~/.zshrc.
 # Глобальный /etc/motd не трогаем, чтобы root/user2 не видели zsh-гайд.
 ensure_banner() {
-  local zrc="$HOME/.zshrc"
+  local zrc="$ZSHRC"
   [ -f "$zrc" ] || return 0
   grep -qF '# [the-best-terminal] banner' "$zrc" 2>/dev/null && return 0
-  cat << 'EOF' >> "$zrc"
-
-# [the-best-terminal] banner (показывается только в интерактивных zsh-сессиях)
-if [[ -o interactive ]]; then
-  print ""
-  print "================================================================="
-  print "  ВНИМАНИЕ: если не установлен шрифт, иконки в терминале Zsh"
-  print "  могут отображаться неправильно! Скачайте MesloLGS NF:"
-  print "  https://github.com/romkatv/powerlevel10k/blob/master/font.md"
-  print ""
-  print "  ГАЙД: zsh — войти в терминал; p10k configure — вид темы;"
-  print "  nvim — редактор (проверка орфографии en+ru: <Пробел>us,"
-  print "  хоткеи на русской раскладке через langmapper.nvim);"
-  print "  y (yazi) — файловый менеджер."
-  print "================================================================="
-fi
-EOF
-  echo "Баннер-гайд добавлен в $zrc (показывается только для пользователя $TARGET_USER)."
+  # Баннер помещаем В САМОЕ НАЧАЛО файла — ДО преамбулы instant prompt p10k.
+  # Вывод до преамбулы не попадает в окно инициализации p10k, поэтому
+  # предупреждение «Console output during zsh initialization» не появляется.
+  local tmp; tmp="$(mktemp)"
+  {
+    echo '# [the-best-terminal] banner (показывается только в интерактивных zsh-сессиях)'
+    echo 'if [[ -o interactive ]]; then'
+    echo '  print ""'
+    echo '  print "================================================================="'
+    echo '  print "  ВНИМАНИЕ: если не установлен шрифт, иконки в терминале Zsh"'
+    echo '  print "  могут отображаться неправильно! Скачайте MesloLGS NF:"'
+    echo '  print "  https://github.com/romkatv/powerlevel10k/blob/master/font.md"'
+    echo '  print ""'
+    echo '  print "  ГАЙД: zsh — войти в терминал; p10k configure — вид темы;"'
+    echo '  print "  nvim — редактор (проверка орфографии en+ru: <Пробел>us,"'
+    echo '  print "  хоткеи на русской раскладке через langmapper.nvim);"'
+    echo '  print "  y (yazi) — файловый менеджер."'
+    echo '  print "================================================================="'
+    echo 'fi'
+    echo ''
+    cat "$zrc"
+  } > "$tmp"
+  mv "$tmp" "$zrc"
+  echo "Баннер-гайд добавлен в начало $zrc (показывается только для пользователя $TARGET_USER)."
 }
 
 echo "=== 1. Обновление пакетов и установка Zsh, Git, Curl, Unzip ==="
@@ -538,7 +544,7 @@ if [ "$REGEN" = "1" ]; then
     backup_file "$ZSHRC"
   fi
   cat << 'EOF' > "$ZSHRC"
-# Включение Powerlevel10k Instant Prompt. Должно быть в самом верху файла.
+# Включение Powerlevel10k Instant Prompt. Должно быть до загрузки OMZ.
 if [[ -r "${XDG_CACHE_HOME:-$HOME/.cache}/p10k-instant-prompt-${(%):-%n}.zsh" ]]; then
   source "${XDG_CACHE_HOME:-$HOME/.cache}/p10k-instant-prompt-${(%):-%n}.zsh"
 fi
