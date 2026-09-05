@@ -181,10 +181,12 @@ has_nvim=0
 [ -d "$HOME/.config/nvim" ] && has_nvim=1
 has_nanorc=0; [ -f "$HOME/.nanorc" ] && has_nanorc=1
 has_banner=0; grep -qF '# [the-best-terminal] banner' "$HOME/.zshrc" 2>/dev/null && has_banner=1
+has_herdr=0; command -v herdr > /dev/null 2>&1 && has_herdr=1
+has_opencode=0; command -v opencode > /dev/null 2>&1 && has_opencode=1
 
 # ------------------- Выбор компонентов -------------------
 
-RM_OMZ=0; RM_YAZI=0; RM_NVIM=0; RM_EXTRA=0
+RM_OMZ=0; RM_YAZI=0; RM_NVIM=0; RM_EXTRA=0; RM_HERDR=0; RM_OPENCODE=0
 
 if [ "$has_omz" = "1" ] && agree "Удалить Oh My Zsh и снять zsh-настройки из ~/.zshrc (оболочку вернём на bash)?"; then
   RM_OMZ=1
@@ -198,8 +200,14 @@ fi
 if { [ "$has_nanorc" = "1" ] || [ "$has_banner" = "1" ]; } && agree "Убрать наши дополнения: ~/.nanorc и баннер-гайд из ~/.zshrc?"; then
   RM_EXTRA=1
 fi
+if [ "$has_herdr" = "1" ] && agree "Удалить herdr (рантайм для coding-агентов)?"; then
+  RM_HERDR=1
+fi
+if [ "$has_opencode" = "1" ] && agree "Удалить opencode (CLI для разработки с AI)?"; then
+  RM_OPENCODE=1
+fi
 
-if [ "$RM_OMZ" = "0" ] && [ "$RM_YAZI" = "0" ] && [ "$RM_NVIM" = "0" ] && [ "$RM_EXTRA" = "0" ]; then
+if [ "$RM_OMZ" = "0" ] && [ "$RM_YAZI" = "0" ] && [ "$RM_NVIM" = "0" ] && [ "$RM_EXTRA" = "0" ] && [ "$RM_HERDR" = "0" ] && [ "$RM_OPENCODE" = "0" ]; then
   echo "Ничего не выбрано для удаления. Выход."
   exit 0
 fi
@@ -362,6 +370,28 @@ if [ "$RM_EXTRA" = "1" ]; then
   echo "--- Дополнения (nano, баннер) ---"
   rm_target "$HOME/.nanorc"
   clean_zshrc
+fi
+
+if [ "$RM_HERDR" = "1" ]; then
+  echo "--- herdr ---"
+  if command -v herdr > /dev/null 2>&1; then
+    HERDR_BIN="$(command -v herdr)"
+    rm_target "$HERDR_BIN"
+    echo "  Удалён бинарник herdr: $HERDR_BIN"
+  fi
+  rm_target "$HOME/.herdr"
+  rm_target "$HOME/.config/herdr"
+fi
+
+if [ "$RM_OPENCODE" = "1" ]; then
+  echo "--- opencode ---"
+  if command -v opencode > /dev/null 2>&1; then
+    OPENCODE_BIN="$(command -v opencode)"
+    rm_target "$OPENCODE_BIN"
+    echo "  Удалён бинарник opencode: $OPENCODE_BIN"
+  fi
+  rm_target "$HOME/.opencode"
+  rm_target "$HOME/.config/opencode"
 fi
 
 echo ""

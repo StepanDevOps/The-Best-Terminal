@@ -947,6 +947,16 @@ fi
 ensure_banner
 fix_owner
 
+echo "=== 12. herdr и opencode ==="
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [ -x "$SCRIPT_DIR/install_opencode.sh" ]; then
+  echo "herdr — рантайм для coding-агентов (держит терминалы открытыми даже при закрытии крышки)."
+  echo "opencode — интерактивный CLI для разработки с AI."
+  bash "$SCRIPT_DIR/install_opencode.sh" || warn "install_opencode.sh завершился с ошибкой."
+else
+  warn "install_opencode.sh не найден рядом с install_zsh.sh — herdr/opencode не установлены."
+fi
+
 # ------------------- Итоговый отчёт -------------------
 
 echo ""
