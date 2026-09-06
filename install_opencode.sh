@@ -73,7 +73,7 @@ if command -v herdr > /dev/null 2>&1; then
 elif ! agree "Установить herdr (рантайм для coding-агентов)?"; then
   echo "Пропускаем установку herdr."
 else
-  if retry 3 curl -fsSL https://herdr.dev/install.sh | sh; then
+  if (set -o pipefail; retry 3 curl -fsSL https://herdr.dev/install.sh | sh); then
     HERDR_OK=1
     echo "herdr установлен."
   else
@@ -88,7 +88,7 @@ if command -v opencode > /dev/null 2>&1; then
 elif ! agree "Установить opencode (CLI для разработки с AI)?"; then
   echo "Пропускаем установку opencode."
 else
-  if retry 3 curl -fsSL https://opencode.ai/install | bash; then
+  if (set -o pipefail; retry 3 curl -fsSL https://opencode.ai/install | bash); then
     OPENCODE_OK=1
     echo "opencode установлен."
   else

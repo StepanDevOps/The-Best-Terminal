@@ -181,8 +181,14 @@ has_nvim=0
 [ -d "$HOME/.config/nvim" ] && has_nvim=1
 has_nanorc=0; [ -f "$HOME/.nanorc" ] && has_nanorc=1
 has_banner=0; grep -qF '# [the-best-terminal] banner' "$HOME/.zshrc" 2>/dev/null && has_banner=1
-has_herdr=0; command -v herdr > /dev/null 2>&1 && has_herdr=1
-has_opencode=0; command -v opencode > /dev/null 2>&1 && has_opencode=1
+has_herdr=0
+[ -x "$HOME/.local/bin/herdr" ] && has_herdr=1
+[ -d "$HOME/.herdr" ] && has_herdr=1
+[ -d "$HOME/.config/herdr" ] && has_herdr=1
+has_opencode=0
+[ -x "$HOME/.opencode/bin/opencode" ] && has_opencode=1
+[ -d "$HOME/.opencode" ] && has_opencode=1
+[ -d "$HOME/.config/opencode" ] && has_opencode=1
 
 # ------------------- Выбор компонентов -------------------
 
@@ -374,22 +380,13 @@ fi
 
 if [ "$RM_HERDR" = "1" ]; then
   echo "--- herdr ---"
-  if command -v herdr > /dev/null 2>&1; then
-    HERDR_BIN="$(command -v herdr)"
-    rm_target "$HERDR_BIN"
-    echo "  Удалён бинарник herdr: $HERDR_BIN"
-  fi
+  rm_target "$HOME/.local/bin/herdr"
   rm_target "$HOME/.herdr"
   rm_target "$HOME/.config/herdr"
 fi
 
 if [ "$RM_OPENCODE" = "1" ]; then
   echo "--- opencode ---"
-  if command -v opencode > /dev/null 2>&1; then
-    OPENCODE_BIN="$(command -v opencode)"
-    rm_target "$OPENCODE_BIN"
-    echo "  Удалён бинарник opencode: $OPENCODE_BIN"
-  fi
   rm_target "$HOME/.opencode"
   rm_target "$HOME/.config/opencode"
 fi
